@@ -16,6 +16,7 @@
 #include "video_core/renderer_vulkan/vk_object_motion.h"
 #include "video_core/renderer_vulkan/vk_draw_pipe.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
+#include "video_core/renderer_vulkan/vk_occlusion.h"
 #include "video_core/renderer_vulkan/vk_indirect_guard.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
@@ -129,6 +130,14 @@ public:
     /// Before a guest-visible write: fences deferred earlier are written first.
     void WaitDeferredSignals() {
         scheduler.WaitDeferredSignals();
+    }
+    Occlusion* GetOcclusion() const noexcept {
+        return occlusion.get();
+    }
+    void NoteIssuedDraw() {
+        if (occlusion) {
+            occlusion->NoteIssued();
+        }
     }
     /// Runs `signal` after the guest memory copies issued so far, without waiting here.
     void SignalAfterHostCopies(std::function<void()> signal) {
@@ -535,6 +544,7 @@ private:
         return nullptr;
     }
     std::unique_ptr<ConstantRing> constant_ring;
+    std::unique_ptr<Occlusion> occlusion;
     /// bbport: the check of indirect dispatches' group counts (vk_indirect_guard.h).
     std::unique_ptr<IndirectGuard::Checker> indirect_guard;
     /// Submissions (prepared draws) kept alive until stage B reaches the position.
