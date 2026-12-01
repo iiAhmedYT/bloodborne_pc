@@ -92,6 +92,9 @@ inline std::atomic<std::uint64_t> image_upload_bytes{0};
 inline std::atomic<std::uint64_t> buffer_upload_bytes{0};
 inline std::atomic<int> gpu_thread_clock{-1}; ///< clockid_t of the GPU command thread
 inline std::atomic<std::uint64_t> draws{0}, dispatches{0}, submissions{0};
+/// bbport: vkQueueSubmit calls. Guest submissions are counted above; with BB_SUBMIT_BATCH the
+/// two differ by the batch size, so a Frame stats line shows whether batching is doing anything.
+inline std::atomic<std::uint64_t> vk_submits{0};
 /// Frames the GPU command thread has started (display pass), for per-frame diagnostics.
 inline std::atomic<std::uint64_t> gpu_frames{0};
 /// sceGnmSubmitDone calls: how many submission ends ago an occlusion dump was decoded.

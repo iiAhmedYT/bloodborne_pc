@@ -1550,6 +1550,14 @@ u64 Rasterizer::Flush() {
     last_submit = std::chrono::steady_clock::now();
     DrainDrawPipe();
     const u64 current_tick = scheduler.CurrentTick();
+    // bbport: BB_SUBMIT_BATCH folds this guest submission into the pending Vulkan submission,
+    // which skips vkQueueSubmit and the recorder sync it takes. The draws stay recorded and are
+    // sent with the next submission (the batch's last guest submission, the presenter, or any
+    // wait on the GPU - Scheduler::Wait flushes the batch first). The returned tick is the one
+    // this submission will carry then, so it is only valid once the batch has been sent.
+    if (scheduler.DeferGuestSubmission()) {
+        return current_tick;
+    }
     SubmitInfo info{};
     scheduler.Flush(info);
     return current_tick;

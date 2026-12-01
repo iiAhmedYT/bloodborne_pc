@@ -595,8 +595,8 @@ prints which logged write landed near the corrupted block; bisect the pipeline t
 ## Awaken engine imports
 
 Ported from Awakenchan/BloodBorneButPc `engine/bbhost-changes.patch` (with Supermedo #78) onto
-this tree. Only the switches below exist in this build; each was accepted by a same-scene A/B
-(`BB_FRAME_STATS=1`).
+this tree. Only the switches below exist in this build. The default-on ones were accepted by a
+same-scene A/B (`BB_FRAME_STATS=1`); the opt-in ones are untested on every GPU and ship off.
 
 | Switch | Default | What it does |
 |---|---|---|
@@ -605,6 +605,7 @@ this tree. Only the switches below exist in this build; each was accepted by a s
 | `BB_FENCE_ORDER=ordered` | off | WriteData/DMA wait only for fences already issued |
 | `BB_DRAWREC_LOOKAHEAD=N` | off | Prefetch N upcoming draw-pipe packets |
 | `BB_GPU_THREAD_PRIORITY=1` | off | GPU command and draw-recording threads above normal |
+| `submit_batch=N` (`BB_SUBMIT_BATCH`) | off | Fold up to N (2-8) guest submissions into one `vkQueueSubmit` (fewer recorder syncs and driver calls); `0` keeps one each. Untested on every GPU. Watch `Frame stats: ... guest submits, ... Vulkan submits/frame` |
 
 The rest of that patch (mip hashes, parallel image hashing, local texture sets, sampler memo,
 memo revalidation, skip-uncompiled, late pipeline bind, DMA waits, submit-end tasks) is **not**

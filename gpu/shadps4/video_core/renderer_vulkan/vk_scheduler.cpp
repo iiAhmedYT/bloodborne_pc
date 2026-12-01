@@ -15,6 +15,7 @@
 #include "bbport_copy.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "bbport_toggles.h"
+#include "bbport_settings.h"
 #include "common/assert.h"
 #include "common/debug.h"
 #include "common/thread.h"
@@ -416,7 +417,48 @@ void Scheduler::WaitSubmitted() {
     }
 }
 
+u32 Scheduler::SubmitBatchLimit() {
+    const int limit = BbSettings::Get().submit_batch.load(std::memory_order_relaxed);
+    if (limit < 2) {
+        return 0;
+    }
+    static bool printed = false;
+    if (!printed) {
+        printed = true;
+        std::printf("Submit batching: up to %d guest submissions per Vulkan submit "
+                    "(bbport.ini submit_batch=0: one each)\n",
+                    limit);
+        std::fflush(stdout);
+    }
+    return static_cast<u32>(limit);
+}
+
+bool Scheduler::DeferGuestSubmission() {
+    const u32 limit = SubmitBatchLimit();
+    if (limit == 0) {
+        return false;
+    }
+    if (batched_submissions.load(std::memory_order_relaxed) + 1 >= limit) {
+        return false; // this one goes to the GPU, with the batch before it
+    }
+    batched_submissions.fetch_add(1, std::memory_order_relaxed);
+    batch_pending.store(true, std::memory_order_relaxed);
+    return true;
+}
+
+void Scheduler::FlushPendingBatch() {
+    if (!batch_pending.load(std::memory_order_relaxed)) {
+        return;
+    }
+    SubmitInfo info{};
+    Flush(info);
+}
+
 void Scheduler::Wait(u64 tick) {
+    // bbport: a pending BB_SUBMIT_BATCH batch is recorded work the GPU has not been given. Give
+    // it to the GPU before waiting on any tick, exactly as if each of its guest submissions had
+    // been sent as usual.
+    FlushPendingBatch();
     if (tick >= work_semaphore.CurrentTick()) {
         // Make sure we are not waiting for the current tick without signalling
         SubmitInfo info{};
@@ -537,6 +579,14 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
         instance.ReportDeviceLost("submit");
     }
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+
+    // bbport: every submission carries whatever the pending BB_SUBMIT_BATCH batch had recorded,
+    // so the batch is empty now however it was submitted (guest submit, presenter, Wait).
+    batched_submissions.store(0, std::memory_order_relaxed);
+    batch_pending.store(false, std::memory_order_relaxed);
+    if (BbStats::enabled) {
+        BbStats::vk_submits.fetch_add(1, std::memory_order_relaxed);
+    }
 
     // bbport: the known GPU tick is not refreshed here. Reading the timeline semaphore is an
     // ioctl (~10 us) and this runs at every guest submission, ~70 a frame. Semaphore::Wait and

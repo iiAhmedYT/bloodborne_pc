@@ -173,6 +173,9 @@ struct Values {
     /// Live resolution and preset changes (run.sh): 0 off by default (startup patch, fastest
     /// on the Steam Deck and older GPUs), -1 auto (strong discrete GPUs), 1 on. On restart.
     std::atomic<int> live_resolution{0};
+    /// Guest submissions folded into one Vulkan submission (vk_scheduler.cpp), 0 (default) one
+    /// each, up to 8. Untested on every GPU: an A/B switch, not a default.
+    std::atomic<int> submit_batch{0};
     /// Why FSR 4 cannot run (assets, device features), or null. Set by the renderer.
     std::atomic<const char*> fsr4_problem{nullptr};
     std::atomic<bool> fsr4_supported{false}, fsr411_supported{false};
