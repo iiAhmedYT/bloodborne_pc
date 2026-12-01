@@ -409,9 +409,6 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                                 copy.size);
     }
     memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
-    // bbport: the guest's copy now holds data no arena has (a range memo's entry for it is older
-    // than memory, and a later bind would take the stream path and read the download).
-    ++content_generation;
 }
 
 namespace {

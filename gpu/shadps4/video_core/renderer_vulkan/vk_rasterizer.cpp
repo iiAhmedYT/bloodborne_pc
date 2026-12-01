@@ -17,6 +17,7 @@
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
+#include "video_core/guest_write_epoch.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
@@ -1760,19 +1761,19 @@ std::pair<const VideoCore::Buffer*, u64> Rasterizer::MemoServed(const VideoCore:
     return actual;
 }
 
-bool Rasterizer::CachedRangeUsable(const CachedRange& entry, VAddr address, u64 size) {
-    if (address < entry.address || address + size > entry.address + entry.size) {
-        return false; // not covered
-    }
-    if (entry.content != buffer_cache.ContentGeneration()) {
-        return false; // a read-back rewrote guest memory after this resolution
+bool Rasterizer::RangeMemoUsable(const VideoCore::Buffer* buffer, VAddr address, u64 size,
+                                 u64 content) {
+    if (content != VideoCore::GuestWriteEpoch()) {
+        return false; // a GPU write landed in guest memory after this resolution
     }
     // The arena copy is the guest's data as uploaded at that resolve: a guest write since then
-    // sets the pages' bit until an upload clears it (the same test the upload path makes).
-    if (buffer_cache.IsRangeUploadPending(entry.address, entry.size)) {
+    // sets the pages' bit until an upload clears it (the same test the upload path makes), and a
+    // released chunk is marked the same way.
+    if (buffer_cache.IsRangeUploadPending(address, size)) {
         return false;
     }
-    return buffer_cache.IsArenaFor(entry.buffer, entry.address, entry.size);
+    // A re-created or migrated arena page moved its ranges into another arena.
+    return buffer_cache.IsArenaFor(buffer, address, size);
 }
 
 Rasterizer::CachedRange* Rasterizer::FindCachedRange(VAddr address, u64 size) {
@@ -1780,7 +1781,9 @@ Rasterizer::CachedRange* Rasterizer::FindCachedRange(VAddr address, u64 size) {
     const size_t base = (((address >> 4) * 0x9E3779B1u) ^ (size >> 2)) & mask;
     for (size_t i = 0; i < 8; ++i) {
         auto& entry = cached_ranges[(base + i) & mask];
-        if (entry.buffer && CachedRangeUsable(entry, address, size)) {
+        if (entry.buffer && address >= entry.address &&
+            address + size <= entry.address + entry.size &&
+            RangeMemoUsable(entry.buffer, entry.address, entry.size, entry.content)) {
             return &entry;
         }
     }
@@ -1799,7 +1802,7 @@ void Rasterizer::InsertCachedRange(VAddr address, u64 size, const VideoCore::Buf
             break;
         }
     }
-    *victim = CachedRange{address, size, buffer, offset, buffer_cache.ContentGeneration()};
+    *victim = CachedRange{address, size, buffer, offset, VideoCore::GuestWriteEpoch()};
 }
 
 std::pair<const VideoCore::Buffer*, u64> Rasterizer::ResolveBuffer(VAddr address, u64 size,
@@ -1814,10 +1817,12 @@ std::pair<const VideoCore::Buffer*, u64> Rasterizer::ResolveBuffer(VAddr address
     if (memo) {
         // A range resolved for this draw already contains the bytes: the arena is linear, and the
         // call that resolved it made it resident and uploaded its CPU-modified pages (a written
-        // one also marked them GPU-modified), so their state cannot differ from a second walk.
+        // one also marked them GPU-modified). Reused only while that still holds - see
+        // RangeMemoUsable - because a later obtain of the same draw can release the chunk.
         for (const auto& range : resolved_ranges) {
             if ((range.written || !is_written) && address >= range.address &&
-                address + size <= range.address + range.size) {
+                address + size <= range.address + range.size &&
+                RangeMemoUsable(range.buffer, range.address, range.size, range.content)) {
                 ++range_hits;
                 return MemoServed(range.buffer, range.offset + (address - range.address), address,
                                   size, is_written, is_texel_buffer);
@@ -1841,7 +1846,8 @@ std::pair<const VideoCore::Buffer*, u64> Rasterizer::ResolveBuffer(VAddr address
     if (resolved_ranges.size() == resolved_ranges.capacity()) {
         resolved_ranges.erase(resolved_ranges.begin());
     }
-    resolved_ranges.push_back({address, size, buffer, offset, is_written});
+    resolved_ranges.push_back({address, size, buffer, offset, is_written,
+                               VideoCore::GuestWriteEpoch()});
     if (across) {
         InsertCachedRange(address, size, buffer, offset);
     }
@@ -3451,6 +3457,8 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
         if (!buffer_cache.IsRegionGpuModified(address, num_bytes)) {
             u32* buffer = std::bit_cast<u32*>(address);
             std::fill(buffer, buffer + (num_bytes / sizeof(u32)), value);
+            // bbport: guest memory write behind the range memo's arena copies.
+            VideoCore::NoteGuestWrite();
             return;
         }
     }
@@ -3471,6 +3479,8 @@ void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, b
             !texture_cache.FindImageFromRange(src, num_bytes)) {
             // Both buffers were not transferred to GPU yet. Can safely copy in host memory.
             std::memcpy(std::bit_cast<void*>(dst), std::bit_cast<void*>(src), num_bytes);
+            // bbport: guest memory write behind the range memo's arena copies.
+            VideoCore::NoteGuestWrite();
             return;
         }
     }

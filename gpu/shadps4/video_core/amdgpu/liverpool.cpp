@@ -344,6 +344,8 @@ void RunWriteData(Vulkan::Rasterizer& rasterizer, const u8* data) {
                      (header->type3.count.Value() - 2) * sizeof(u32), BbWriteLog::WriteData);
     std::memcpy(write_data->Address<u64*>(), write_data->data,
                 (header->type3.count.Value() - 2) * sizeof(u32));
+    // bbport: guest memory now holds what the GPU wrote; a buffer arena copy of it is older.
+    VideoCore::NoteGuestWrite();
 }
 
 // bbport: an occlusion counter dump (EventWrite ZPASS_DONE, PixelPipeStatDump), the value it
@@ -368,6 +370,8 @@ void RunZpassDump(Vulkan::Rasterizer& rasterizer, const u8* data) {
     for (u32 i = 0; i < dump.pairs; ++i, results += 2) {
         *results = dump.value;
     }
+    // bbport: guest memory now holds the dump; a buffer arena copy of it is older.
+    VideoCore::NoteGuestWrite();
 }
 
 void RunOcclusionDump(Vulkan::Rasterizer& rasterizer, const u8* data) {
@@ -400,6 +404,8 @@ void RunEventWriteEos(Vulkan::Rasterizer& rasterizer, const u8* data) {
         rasterizer.Finish();
         const u32 value = rasterizer.ReadDataFromGds(event_eos.gds_index);
         *event_eos.Address() = value;
+        // bbport: guest memory write behind the range memo's arena copies.
+        VideoCore::NoteGuestWrite();
     }
 }
 } // namespace
@@ -493,6 +499,8 @@ Liverpool::Task Liverpool::ProcessCeUpdate(std::span<const u32> ccb) {
             const auto* dump_const = reinterpret_cast<const PM4DumpConstRam*>(header);
             memcpy(dump_const->Address<void*>(),
                    cblock.constants_heap.data() + dump_const->Offset(), dump_const->Size());
+            // bbport: guest memory write behind the range memo's arena copies.
+            VideoCore::NoteGuestWrite();
             break;
         }
         case PM4ItOpcode::IncrementCeCounter: {
@@ -1255,6 +1263,8 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                             for (u32 i = 0; i < dump.pairs; ++i, results += 2) {
                                 *results = dump.value;
                             }
+                            // bbport: guest memory write behind the range memo's arena copies.
+                            VideoCore::NoteGuestWrite();
                         }
                     }
                 }
@@ -1310,6 +1320,8 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     }
                 } else {
                     std::memcpy(write_data->Address<u64*>(), write_data->data, (count - 2) * 4);
+                    // bbport: guest memory write behind the range memo's arena copies.
+                    VideoCore::NoteGuestWrite();
                 }
                 break;
             }
@@ -1745,6 +1757,8 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             const u32 data_size = (header->type3.count.Value() - 2) * 4;
             if (!write_data->wr_one_addr.Value()) {
                 std::memcpy(write_data->Address<void*>(), write_data->data, data_size);
+                // bbport: guest memory write behind the range memo's arena copies.
+                VideoCore::NoteGuestWrite();
             } else {
                 UNREACHABLE();
             }

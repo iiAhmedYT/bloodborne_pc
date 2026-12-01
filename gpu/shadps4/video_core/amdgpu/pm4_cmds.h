@@ -11,6 +11,7 @@
 #include "core/libraries/gnmdriver/gnmdriver.h"
 #include "core/libraries/kernel/time.h"
 #include "video_core/amdgpu/pm4_opcodes.h"
+#include "video_core/guest_write_epoch.h"
 
 namespace AmdGpu {
 
@@ -953,6 +954,9 @@ struct PM4CmdReleaseMem {
     }
 
     void SignalFence(auto&& signal_irq, auto&& gds_to_mem) const {
+        // bbport: this one writes guest memory directly (or copies GDS into it), behind the range
+        // memo's arena copies.
+        VideoCore::NoteGuestWrite();
         switch (data_sel.Value()) {
         case DataSelect::Data32Low: {
             *Address<u32*>() = DataDWord();
@@ -1200,11 +1204,14 @@ struct PM4CmdMemSemaphore {
     }
 
     void Decrement() const {
+        // bbport: guest memory write behind the range memo's arena copies.
+        VideoCore::NoteGuestWrite();
         *Address<u64*>() -= 1;
     }
 
     void Signal() const {
         auto* ptr = Address<u64*>();
+        VideoCore::NoteGuestWrite();
         switch (signal_type) {
         case SignalType::Increment:
             *ptr += 1;
