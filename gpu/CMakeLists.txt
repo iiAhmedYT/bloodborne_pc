@@ -91,7 +91,15 @@ add_subdirectory(third_party/sirit EXCLUDE_FROM_ALL)
 # bbport: FSR 3.1 temporal upscaling / frame generation, native Vulkan (MIT, FireBurn/FSR-Vulkan).
 set(FFX_VK_PORTABLE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(FFX_VK_PORTABLE_BUILD_PROBE OFF CACHE BOOL "" FORCE)
+# bbport: in MSYS2 CLANG64 `clang` is a symlink to `clang++`, so the driver runs in C++ mode and
+# compiles .c files as C++ ("treating 'c' input as 'c++'"), which rejects the implicit void*
+# conversions and compound literals the FSR sources use. -x c restores C for the sources CMake
+# itself classified as C: this flag only reaches them, never the C++ ones. Scoped to this
+# subdirectory, so the rest of the tree keeps its current flags.
+set(_bb_c_flags "${CMAKE_C_FLAGS}")
+string(APPEND CMAKE_C_FLAGS " -x c")
 add_subdirectory(third_party/fsr-vulkan EXCLUDE_FROM_ALL)
+set(CMAKE_C_FLAGS "${_bb_c_flags}")
 
 # Host shaders -> headers (same scheme as shadPS4's host_shaders/CMakeLists.txt).
 set(SHADER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/shadps4/video_core/host_shaders)
