@@ -409,6 +409,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                                 copy.size);
     }
     memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
+    // bbport: the guest's copy now holds data no arena has (a range memo's entry for it is older
+    // than memory, and a later bind would take the stream path and read the download).
+    ++content_generation;
 }
 
 namespace {
@@ -590,6 +593,10 @@ bool BufferCache::IsRegionCpuModified(VAddr addr, size_t size) {
 
 bool BufferCache::IsRegionGpuModified(VAddr addr, size_t size) {
     return memory_tracker->IsRegionGpuModified(addr, size);
+}
+
+bool BufferCache::IsRangeUploadPending(VAddr address, u64 size) noexcept {
+    return memory_tracker->IsRegionCpuModified(address, size);
 }
 
 void BufferCache::ProcessFaultBuffer() {

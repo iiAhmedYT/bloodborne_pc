@@ -387,6 +387,40 @@ zero bytes to a frame buffer and a 4-byte label, whose readers are unknown), non
 `DmaData`, indirect draws. Next: move work from stage B to stage A — the buffer side of a draw
 (ObtainBuffer, uploads) needs stage A to own the buffer cache and hand its commands to stage B.
 
+### Buffer side, bounded first step (2026-12-02)
+
+The full move needs stage A to own `BufferCache` and to hand its recorded commands to stage B:
+`DrawPipe` carries register packets, and `Scheduler::Record` belongs to stage B, so a real
+handoff is a new mechanism, not a flag. What needs no handoff is the duplication *inside* one
+draw: `BindBuffers` resolves every V# descriptor, and `ResolveVertexBuffers`/`ResolveIndexBuffer`
+then walk the same guest ranges again through `ObtainBuffer` (residency, uploads,
+GPU-modified ranges). `Rasterizer::ResolveBuffer` (`resolve_ranges`, toggle `1 << 61`) keeps the
+ranges one draw resolved and serves a bind whose range is already covered from it; a resolution
+that took the stream buffer, a texel buffer or a range above `u32` size is not cached (the first
+belongs to the binding that reserved it). The window is cleared at the top of `BindResources`,
+so nothing outlives the draw, and the arena guarantee it needs — same arena, data already
+resident and uploaded — comes from the containing resolution itself. Hit and miss counters are
+printed in the `Buffer ranges:` line under `BB_FRAME_STATS`. Gain not measured on the target
+machine yet; the counters say how often the second walk is actually there.
+
+The same memo kept **across draws** (`BB_RESOLVE_RANGES_ACROSS=1`, kill-switch toggle `1 << 62`)
+is what the mesh streams and constants bound every frame need: `Rasterizer::cached_ranges`, a
+2048-slot hash table, read-only resolutions only. A written
+binding has to reach the buffer cache (it sets the range's GPU-modified state), so it is never
+cached and never served. Every entry is re-checked before use, because across draws none of the
+per-draw guarantees hold: the pages still hold no guest data the arena has not uploaded
+(`BufferCache::IsRangeUploadPending` — the lock-free bit the upload path itself tests), the arena
+that resolved the range still owns it (`IsArenaFor`; a re-created or migrated page moves its
+ranges), and no GPU read-back rewrote guest memory since (`BufferCache::ContentGeneration`, bumped
+in `DownloadMemory` — the guest's copy is newer than the arena's from then on).
+
+`BB_RESOLVE_RANGES_VERIFY=1` makes the memo earn its default: every served bind is still obtained
+from the buffer cache and compared, the difference printed (first 8) and the real answer used.
+The `Buffer ranges:` line then reads `N from this draw's memo, M from across draws (x%), K
+resolved, W wrong`. A run with `W` at 0 makes the across-draw memo safe to keep on; anything else
+names the case that is missing an invalidation. Both memos off: bits 61 (per draw) and 62
+(across draws) set in the `BB_TOGGLE_FILE` mask.
+
 ### Second round (2026-09-30)
 
 - `WriteData`, `DmaData`, the flip IRQ after them (the buffer label is a `WriteData`) and draws
