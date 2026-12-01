@@ -421,12 +421,14 @@ can release a chunk of the arena (`NewSlab` → `ReleaseIdleChunks`). Three test
 - no GPU-side write reached guest memory since the resolution (`VideoCore::GuestWriteEpoch`).
 
 The last one needs every writer, not just the buffer cache: `WriteData`, a zpass dump, a GDS
-store, `ReleaseMem`, `MemSemaphore`, the host-side `CopyBuffer` and every write that goes through
-`MemoryManager::TryWriteBacking` (fences, occlusion dumps, buffer and image read-backs) bump the
-epoch. It is a process-wide counter, not a written-range set: the writes are small and few per
-draw, so the counter is cheaper and invalidates conservatively. It is also the one hazard the
-verify switch cannot see — a fresh `ObtainBuffer` answers a clean range from the same arena, so a
-stale memo entry and a fresh resolve compare equal for the same reason.
+store, `ReleaseMem`, `MemSemaphore`, the host-side `FillBuffer`/`CopyBuffer` and every write that
+goes through `MemoryManager::TryWriteBacking` (fences, occlusion dumps, buffer and image
+read-backs) bump the epoch. It is a process-wide counter, not a written-range set: the writes are
+small, and one counter is cheaper than tracking the written ranges, at the cost of dropping every
+entry on a write that touched none of them — the `M from across draws` counter shows whether
+that cost matters. It is also the one hazard the verify switch cannot see: a fresh
+`ObtainBuffer` answers a clean range from the same arena, so a stale memo entry and a fresh
+resolve compare equal for the same reason.
 
 `BB_RESOLVE_RANGES_VERIFY=1` makes the memo earn its default: every served bind is still obtained
 from the buffer cache and compared, the difference printed (first 8) and the real answer used.
