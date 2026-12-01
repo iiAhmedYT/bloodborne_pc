@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// bbport: real occlusion query results (BB_OCCLUSION=1; 0/unset: the old fake counts).
+// bbport: real occlusion query results (BB_OCCLUSION=0: the old fake counts).
 //
 // The design follows droogie/bbhost commit b68ed17 ("occlusion: the game's own GPU occlusion
 // culling works", Kyoskii, after KyoPS4x #217-#220), adapted to this renderer: there the GPU
