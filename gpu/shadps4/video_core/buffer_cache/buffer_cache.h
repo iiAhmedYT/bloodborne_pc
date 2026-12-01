@@ -85,6 +85,33 @@ public:
         return stream_buffer;
     }
 
+    /// bbport: whether a handle is the stream buffer. Its contents are only valid for the binding
+    /// that reserved them, so a cached resolution of one must never be reused (Rasterizer).
+    [[nodiscard]] bool IsStreamBuffer(const Buffer* buffer) const noexcept {
+        return buffer == &stream_buffer;
+    }
+
+    /// bbport: whether [address, address + size) is still the range of `arena`. A range memo
+    /// stores the buffer a resolution returned; a re-created or migrated arena page moved its
+    /// ranges into another arena, and the stored one no longer holds their data.
+    [[nodiscard]] bool IsArenaFor(const Buffer* arena, VAddr address, u64 size) const noexcept {
+        const u64 first_page = (address >> block_shift) >> blocks_per_arena_page_shift;
+        const u64 last_page = ((address + size - 1) >> block_shift) >>
+                              blocks_per_arena_page_shift;
+        return address_space[first_page] == arena && address_space[last_page] == arena;
+    }
+
+    /// bbport: whether any page of [address, address + size) holds guest data the arena has not
+    /// uploaded yet. The lock-free test the upload path itself makes; a range memo reuses an
+    /// arena copy only while it is false.
+    [[nodiscard]] bool IsRangeUploadPending(VAddr address, u64 size) noexcept;
+
+    /// bbport: bumped when GPU-written data is written back into guest memory. The guest's copy
+    /// is newer than the arena's from then on, so a range memo keyed on it drops its entries.
+    [[nodiscard]] u32 ContentGeneration() const noexcept {
+        return content_generation;
+    }
+
     /// Returns minimum granularity of a sparse memory bind.
     u32 GetSparsePageShift() const noexcept {
         return block_shift;
@@ -247,6 +274,8 @@ private:
     Buffer gds_buffer;
     std::unique_ptr<Buffer> null_index_buffer;
     RangeSet gpu_modified_ranges;
+    /// bbport: incremented by every write-back of GPU data into guest memory (DownloadMemory).
+    u32 content_generation{};
 
     std::unique_ptr<FaultManager> fault_manager;
     std::unique_ptr<Buffer> bda_pagetable_buffer;

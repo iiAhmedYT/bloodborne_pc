@@ -75,6 +75,16 @@ enum : std::uint64_t {
     // Game memory backing the GPU has not used for a while is released when VRAM runs short
     // (BufferCache::RunArenaCollector); set: it is kept for good, as before.
     ArenaRelease = 1ull << 60,
+    // A draw resolves each guest buffer range once: a bind whose range is already covered by a
+    // range this draw resolved (the same V# in another stage, a vertex stream the shader also
+    // reads) reuses it instead of walking the residency/upload structures again.
+    ResolveRanges = 1ull << 61,
+    // The same memo kept across draws for read-only ranges (opt-in, BB_RESOLVE_RANGES_ACROSS=1),
+    // each entry re-checked before use: the page still holds no unuploaded guest data, the arena
+    // it was resolved in still owns the range, and no download rewrote guest memory since. Never
+    // holds a written binding: that path has to reach the buffer cache to set the GPU-modified
+    // state. Set: the across-draw half is off again.
+    ResolveRangesAcross = 1ull << 62,
     // Bits 20-29 are used as raw debug toggles by the camera/object motion and the upscaler.
 };
 inline bool Disabled(std::uint64_t bit) {

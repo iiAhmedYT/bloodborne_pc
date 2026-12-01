@@ -1693,7 +1693,143 @@ void Rasterizer::JoinBindHelper(void* context) {
     }
 }
 
+// bbport: BB_RESOLVE_RANGES_VERIFY=1 — every memo answer is still obtained from the buffer cache
+// and compared; a difference is printed and the real answer used, so a wrong entry costs one
+// obtain rather than a wrong binding. How the across-draw memo earns its default.
+static bool ResolveVerify() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_RESOLVE_RANGES_VERIFY");
+        return env && env[0] == '1';
+    }();
+    return on;
+}
+
+// bbport: BB_RESOLVE_RANGES_ACROSS=1 — the memo's across-draw half, opt-in: no same-scene A/B has
+// accepted it on a target machine yet, and a wrong entry shows as a stale bind, not a frame
+// counter. Toggle bit 62 switches it off again once it is the default.
+static bool ResolveAcross() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_RESOLVE_RANGES_ACROSS");
+        return env && env[0] == '1';
+    }();
+    return on;
+}
+
+std::pair<const VideoCore::Buffer*, u64> Rasterizer::MemoServed(const VideoCore::Buffer* buffer,
+                                                               u64 offset, VAddr address,
+                                                               u64 size, bool is_written,
+                                                               bool is_texel_buffer) {
+    if (!ResolveVerify()) {
+        return {buffer, offset};
+    }
+    const auto actual = buffer_cache.ObtainBuffer(address, static_cast<u32>(size), is_written,
+                                                  is_texel_buffer);
+    if (actual.first != buffer || actual.second != offset) {
+        ++range_wrong;
+        if (range_wrong <= 8) {
+            std::printf("Resolve ranges: memo %#llx+%llu said %p+%llu, buffer cache %p+%llu\n",
+                        static_cast<unsigned long long>(address),
+                        static_cast<unsigned long long>(size), static_cast<const void*>(buffer),
+                        static_cast<unsigned long long>(offset),
+                        static_cast<const void*>(actual.first),
+                        static_cast<unsigned long long>(actual.second));
+        }
+    }
+    return actual;
+}
+
+bool Rasterizer::CachedRangeUsable(const CachedRange& entry, VAddr address, u64 size) {
+    if (address < entry.address || address + size > entry.address + entry.size) {
+        return false; // not covered
+    }
+    if (entry.content != buffer_cache.ContentGeneration()) {
+        return false; // a read-back rewrote guest memory after this resolution
+    }
+    // The arena copy is the guest's data as uploaded at that resolve: a guest write since then
+    // sets the pages' bit until an upload clears it (the same test the upload path makes).
+    if (buffer_cache.IsRangeUploadPending(entry.address, entry.size)) {
+        return false;
+    }
+    return buffer_cache.IsArenaFor(entry.buffer, entry.address, entry.size);
+}
+
+Rasterizer::CachedRange* Rasterizer::FindCachedRange(VAddr address, u64 size) {
+    const size_t mask = CachedRangeSlots - 1;
+    const size_t base = (((address >> 4) * 0x9E3779B1u) ^ (size >> 2)) & mask;
+    for (size_t i = 0; i < 8; ++i) {
+        auto& entry = cached_ranges[(base + i) & mask];
+        if (entry.buffer && CachedRangeUsable(entry, address, size)) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+void Rasterizer::InsertCachedRange(VAddr address, u64 size, const VideoCore::Buffer* buffer,
+                                   u64 offset) {
+    const size_t mask = CachedRangeSlots - 1;
+    const size_t base = (((address >> 4) * 0x9E3779B1u) ^ (size >> 2)) & mask;
+    CachedRange* victim = &cached_ranges[base];
+    for (size_t i = 0; i < 8; ++i) {
+        auto& entry = cached_ranges[(base + i) & mask];
+        if (!entry.buffer || (entry.address == address && entry.size == size)) {
+            victim = &entry; // empty slot, or this range resolved again
+            break;
+        }
+    }
+    *victim = CachedRange{address, size, buffer, offset, buffer_cache.ContentGeneration()};
+}
+
+std::pair<const VideoCore::Buffer*, u64> Rasterizer::ResolveBuffer(VAddr address, u64 size,
+                                                                   bool is_written,
+                                                                   bool is_texel_buffer) {
+    // ObtainBuffer takes a u32 size: only a range it saw whole can be reused (larger ones are
+    // truncated there, so they stay on the normal path).
+    const bool memo = !BbToggle::Disabled(BbToggle::ResolveRanges) && size != 0 &&
+                      size <= std::numeric_limits<u32>::max() && !is_texel_buffer;
+    const bool across = memo && !is_written && ResolveAcross() &&
+                        !BbToggle::Disabled(BbToggle::ResolveRangesAcross);
+    if (memo) {
+        // A range resolved for this draw already contains the bytes: the arena is linear, and the
+        // call that resolved it made it resident and uploaded its CPU-modified pages (a written
+        // one also marked them GPU-modified), so their state cannot differ from a second walk.
+        for (const auto& range : resolved_ranges) {
+            if ((range.written || !is_written) && address >= range.address &&
+                address + size <= range.address + range.size) {
+                ++range_hits;
+                return MemoServed(range.buffer, range.offset + (address - range.address), address,
+                                  size, is_written, is_texel_buffer);
+            }
+        }
+        if (across) {
+            if (const auto* entry = FindCachedRange(address, size)) {
+                ++range_across;
+                return MemoServed(entry->buffer, entry->offset + (address - entry->address),
+                                  address, size, is_written, is_texel_buffer);
+            }
+        }
+    }
+    ++range_misses;
+    const auto [buffer, offset] =
+        buffer_cache.ObtainBuffer(address, static_cast<u32>(size), is_written, is_texel_buffer);
+    if (!memo || buffer_cache.IsStreamBuffer(buffer)) {
+        // Stream buffer contents belong to the binding that reserved them.
+        return {buffer, offset};
+    }
+    if (resolved_ranges.size() == resolved_ranges.capacity()) {
+        resolved_ranges.erase(resolved_ranges.begin());
+    }
+    resolved_ranges.push_back({address, size, buffer, offset, is_written});
+    if (across) {
+        InsertCachedRange(address, size, buffer, offset);
+    }
+    return {buffer, offset};
+}
+
 bool Rasterizer::BindResources(const Pipeline* pipeline) {
+    // bbport: one resolution window per draw (the vertex and index buffers of a direct draw are
+    // resolved inside or right after this call).
+    resolved_ranges.clear();
     if (IsComputeImageCopy(pipeline) || IsComputeMetaClear(pipeline) ||
         IsComputeImageClear(pipeline)) {
         return false;
@@ -1734,6 +1870,18 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                         static_cast<unsigned long long>(helper_serial),
                         bind_helper.task_cycles.exchange(0) / forks,
                         bind_helper.wait_cycles / forks);
+            // bbport: how much of the buffer side the per-draw and across-draw range memos remove.
+            const u64 range_binds = range_hits + range_across + range_misses;
+            const u64 served = range_hits + range_across;
+            std::printf("Buffer ranges: %llu binds, %llu from this draw's memo, %llu from across "
+                        "draws (%.0f%%), %llu resolved, %llu wrong\n",
+                        static_cast<unsigned long long>(range_binds),
+                        static_cast<unsigned long long>(range_hits),
+                        static_cast<unsigned long long>(range_across),
+                        range_binds ? 100.0 * double(served) / double(range_binds) : 0.0,
+                        static_cast<unsigned long long>(range_misses),
+                        static_cast<unsigned long long>(range_wrong));
+            range_hits = range_across = range_misses = range_wrong = 0;
             bind_helper.wait_cycles = 0;
             helper_full = helper_partial = helper_serial = 0;
         }
@@ -1975,7 +2123,7 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     for (auto& range : ranges_merged) {
         const u64 size = memory->ClampRangeSize(range.base_address, range.GetSize());
         std::tie(range.buffer, range.offset) =
-            buffer_cache.ObtainBuffer(range.base_address, size, false);
+            ResolveBuffer(range.base_address, size, false);
         needs_barrier |= runtime.IsBufferAccessed(range.buffer, range.offset, size);
     }
 
@@ -2047,7 +2195,7 @@ void Rasterizer::ResolveIndexBuffer(u32 index_offset) {
     u64 buffer_offset{};
     if (index_buffer_size != 0) {
         const auto [buffer, offset] =
-            buffer_cache.ObtainBuffer(index_address, index_buffer_size, false);
+            ResolveBuffer(index_address, index_buffer_size, false);
         needs_barrier |= runtime.IsBufferAccessed(buffer, offset, index_buffer_size);
         index_buffer = buffer->Handle();
         buffer_offset = offset;
@@ -2354,7 +2502,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                     LOG_ERROR(Render, "Clamped size from {} to {} for stage {:#x}",
                               vsharp.GetSize(), size, stage.pgm_hash);
                 }
-                const auto [buffer, offset] = buffer_cache.ObtainBuffer(
+                const auto [buffer, offset] = ResolveBuffer(
                     vsharp.base_address, size, desc.is_written, desc.is_formatted);
                 const u64 offset_aligned = Common::AlignDown(offset, alignment);
                 const u64 adjust = offset - offset_aligned;
