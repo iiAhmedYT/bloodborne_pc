@@ -605,6 +605,7 @@ same-scene A/B (`BB_FRAME_STATS=1`); the opt-in ones are untested on every GPU a
 | `BB_FENCE_ORDER=ordered` | off | WriteData/DMA wait only for fences already issued |
 | `BB_DRAWREC_LOOKAHEAD=N` | off | Prefetch N upcoming draw-pipe packets |
 | `BB_GPU_THREAD_PRIORITY=1` | off | GPU command and draw-recording threads above normal |
+| `BB_FAULT_SKIP_TEXTURES=1` | off | A guest write fault on a 4 KiB page no tracked image watches skips the texture cache entirely (LanternEngine `texture_cache/watched_pages.h`). Finer than the `BB_FAULT_TEX_SKIP` check `InvalidateMemory` already does at 1 MiB, which is on and lock-free: enable only if the fault handler line shows `texture lock wait` at a few ms a frame |
 | `submit_batch=N` (`BB_SUBMIT_BATCH`) | off | Fold up to N (2-8) guest submissions into one `vkQueueSubmit` (fewer recorder syncs and driver calls); `0` keeps one each. Untested on every GPU. Watch `Frame stats: ... guest submits, ... Vulkan submits/frame` |
 
 The rest of that patch (mip hashes, parallel image hashing, local texture sets, sampler memo,
