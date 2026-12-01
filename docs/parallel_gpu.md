@@ -430,6 +430,11 @@ that cost matters. It is also the one hazard the verify switch cannot see: a fre
 `ObtainBuffer` answers a clean range from the same arena, so a stale memo entry and a fresh
 resolve compare equal for the same reason.
 
+How far the memo reaches is therefore a property of the **write pattern**, not of the code: one
+epoch turn drops every entry, so the across-draw half keeps its hits only while the ~30 writes of
+a frame leave gaps wide enough to re-resolve. Clustered at frame start, it spans most of the frame;
+spread evenly, it may never hit. That is what the counter answers, not an estimate.
+
 The order around a write decides whether the epoch can be defeated, twice:
 
 - the bump comes **after** the write, and the counter is release/acquire (plain moves on x86). A
@@ -443,9 +448,13 @@ The order around a write decides whether the epoch can be defeated, twice:
 `BB_RESOLVE_RANGES_VERIFY=1` makes the memo earn its default: every served bind is still obtained
 from the buffer cache and compared, the difference printed (first 8) and the real answer used.
 The `Buffer ranges:` line then reads `N from this draw's memo, M from across draws (x%), K
-resolved, W wrong`. A run with `W` at 0 makes the across-draw memo safe to keep on; anything else
-names the case that is missing an invalidation. Both memos off: bits 61 (per draw) and 62
-(across draws) set in the `BB_TOGGLE_FILE` mask.
+resolved, W wrong`. The compare is skipped when the fresh obtain takes the stream buffer: a small
+sub-range of a memoized range that is not GPU-modified has nothing to upload, so the buffer cache
+serves it from the stream path while the memo answers from the arena — different handles for the
+same guest bytes, and counting that as wrong would keep `W` off zero forever. A run with `W` at 0
+makes the across-draw memo safe to keep on; anything else names the case that is missing an
+invalidation. Both memos off: bits 61 (per draw) and 62 (across draws) set in the `BB_TOGGLE_FILE`
+mask.
 
 ### Second round (2026-09-30)
 
