@@ -365,7 +365,8 @@ private:
     /// Shared by both memo levels: the per-draw window has the same hazards, they are only rarer.
     [[nodiscard]] bool RangeMemoUsable(const VideoCore::Buffer* buffer, VAddr address, u64 size,
                                        u64 content);
-    void InsertCachedRange(VAddr address, u64 size, const VideoCore::Buffer* buffer, u64 offset);
+    void InsertCachedRange(VAddr address, u64 size, const VideoCore::Buffer* buffer, u64 offset,
+                           u64 content);
     /// The answer a memo entry gives, checked against the buffer cache under
     /// BB_RESOLVE_RANGES_VERIFY=1 (a wrong entry then costs this obtain, not a wrong binding).
     std::pair<const VideoCore::Buffer*, u64> MemoServed(const VideoCore::Buffer* buffer, u64 offset,
