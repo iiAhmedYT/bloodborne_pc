@@ -430,6 +430,16 @@ that cost matters. It is also the one hazard the verify switch cannot see: a fre
 `ObtainBuffer` answers a clean range from the same arena, so a stale memo entry and a fresh
 resolve compare equal for the same reason.
 
+The order around a write decides whether the epoch can be defeated, twice:
+
+- the bump comes **after** the write, and the counter is release/acquire (plain moves on x86). A
+  resolve that sees the bump then sees the write with it, so it cannot pair a new epoch with a
+  pre-write arena copy. Bumping first leaves exactly that hole, and an image download copies
+  megabytes in between.
+- `ResolveBuffer` samples the epoch **before** `ObtainBuffer`, and both memo entries store that
+  sample. Read at the insert instead, a write landing during the resolve would stamp the entry
+  with an epoch newer than the bytes it holds, and it would outlive every later check.
+
 `BB_RESOLVE_RANGES_VERIFY=1` makes the memo earn its default: every served bind is still obtained
 from the buffer cache and compared, the difference printed (first 8) and the real answer used.
 The `Buffer ranges:` line then reads `N from this draw's memo, M from across draws (x%), K

@@ -954,9 +954,6 @@ struct PM4CmdReleaseMem {
     }
 
     void SignalFence(auto&& signal_irq, auto&& gds_to_mem) const {
-        // bbport: this one writes guest memory directly (or copies GDS into it), behind the range
-        // memo's arena copies.
-        VideoCore::NoteGuestWrite();
         switch (data_sel.Value()) {
         case DataSelect::Data32Low: {
             *Address<u32*>() = DataDWord();
@@ -982,6 +979,10 @@ struct PM4CmdReleaseMem {
             UNREACHABLE();
         }
         }
+        // bbport: this one writes guest memory directly (or copies GDS into it), behind the range
+        // memo's arena copies. After the write, not before: a resolve that ran in between carries
+        // the old epoch and this increment drops it; before, that resolve would carry the new one.
+        VideoCore::NoteGuestWrite();
 
         switch (int_sel.Value()) {
         case InterruptSelect::None: {
@@ -1204,14 +1205,14 @@ struct PM4CmdMemSemaphore {
     }
 
     void Decrement() const {
-        // bbport: guest memory write behind the range memo's arena copies.
-        VideoCore::NoteGuestWrite();
         *Address<u64*>() -= 1;
+        // bbport: guest memory write behind the range memo's arena copies; after the write, so a
+        // resolve that ran in between keeps an epoch this increment drops.
+        VideoCore::NoteGuestWrite();
     }
 
     void Signal() const {
         auto* ptr = Address<u64*>();
-        VideoCore::NoteGuestWrite();
         switch (signal_type) {
         case SignalType::Increment:
             *ptr += 1;
@@ -1222,6 +1223,9 @@ struct PM4CmdMemSemaphore {
         default:
             UNREACHABLE_MSG("Unknown signal type {}", static_cast<u32>(signal_type.Value()));
         }
+        // bbport: guest memory write behind the range memo's arena copies; after the write, so a
+        // resolve that ran in between keeps an epoch this increment drops.
+        VideoCore::NoteGuestWrite();
     }
 };
 

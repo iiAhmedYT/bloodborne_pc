@@ -17,13 +17,17 @@ namespace VideoCore {
 /// answers a clean range from the same arena, so a stale memo entry and a fresh resolve compare
 /// equal. This counter is the memo's only defense against a writer it does not own, so every
 /// writer has to bump it.
+///
+/// Release on the bump, acquire on the read: a reader that sees the new epoch then also sees the
+/// write that caused it, so a resolve cannot pair the new epoch with a pre-write arena copy. Both
+/// orders are plain moves on x86 and cost nothing on the target machine.
 inline std::atomic<u64> guest_write_epoch{0};
 
 inline void NoteGuestWrite() noexcept {
-    guest_write_epoch.fetch_add(1, std::memory_order_relaxed);
+    guest_write_epoch.fetch_add(1, std::memory_order_release);
 }
 
 [[nodiscard]] inline u64 GuestWriteEpoch() noexcept {
-    return guest_write_epoch.load(std::memory_order_relaxed);
+    return guest_write_epoch.load(std::memory_order_acquire);
 }
 } // namespace VideoCore

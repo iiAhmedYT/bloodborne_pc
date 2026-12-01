@@ -1791,7 +1791,7 @@ Rasterizer::CachedRange* Rasterizer::FindCachedRange(VAddr address, u64 size) {
 }
 
 void Rasterizer::InsertCachedRange(VAddr address, u64 size, const VideoCore::Buffer* buffer,
-                                   u64 offset) {
+                                   u64 offset, u64 content) {
     const size_t mask = CachedRangeSlots - 1;
     const size_t base = (((address >> 4) * 0x9E3779B1u) ^ (size >> 2)) & mask;
     CachedRange* victim = &cached_ranges[base];
@@ -1802,7 +1802,7 @@ void Rasterizer::InsertCachedRange(VAddr address, u64 size, const VideoCore::Buf
             break;
         }
     }
-    *victim = CachedRange{address, size, buffer, offset, VideoCore::GuestWriteEpoch()};
+    *victim = CachedRange{address, size, buffer, offset, content};
 }
 
 std::pair<const VideoCore::Buffer*, u64> Rasterizer::ResolveBuffer(VAddr address, u64 size,
@@ -1837,6 +1837,11 @@ std::pair<const VideoCore::Buffer*, u64> Rasterizer::ResolveBuffer(VAddr address
         }
     }
     ++range_misses;
+    // Sample the epoch *before* the resolution, not when the entry is stored: a write that lands
+    // between the two would otherwise stamp the entry with the new epoch although its arena copy
+    // predates that write, and the entry would survive every later check. Sampled first, such a
+    // write only makes the entry stale against an epoch the next check rejects it by.
+    const u64 content = memo ? VideoCore::GuestWriteEpoch() : 0;
     const auto [buffer, offset] =
         buffer_cache.ObtainBuffer(address, static_cast<u32>(size), is_written, is_texel_buffer);
     if (!memo || buffer_cache.IsStreamBuffer(buffer)) {
@@ -1846,10 +1851,9 @@ std::pair<const VideoCore::Buffer*, u64> Rasterizer::ResolveBuffer(VAddr address
     if (resolved_ranges.size() == resolved_ranges.capacity()) {
         resolved_ranges.erase(resolved_ranges.begin());
     }
-    resolved_ranges.push_back({address, size, buffer, offset, is_written,
-                               VideoCore::GuestWriteEpoch()});
+    resolved_ranges.push_back({address, size, buffer, offset, is_written, content});
     if (across) {
-        InsertCachedRange(address, size, buffer, offset);
+        InsertCachedRange(address, size, buffer, offset, content);
     }
     return {buffer, offset};
 }
