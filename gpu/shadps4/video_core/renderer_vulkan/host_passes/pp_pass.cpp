@@ -194,11 +194,14 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
         .levelCount = 1,
         .layerCount = 1,
     };
+    // bbport: no blending, every color channel written, and the full-screen triangle below
+    // covers the whole render area: nothing reads the frame's previous contents, so the clear
+    // it used to need is a full-output-resolution write per frame that eDontCare drops.
     const std::array<vk::RenderingAttachmentInfo, 1> attachments{{
         {
             .imageView = frame.image_view,
             .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
-            .loadOp = vk::AttachmentLoadOp::eClear,
+            .loadOp = vk::AttachmentLoadOp::eDontCare,
             .storeOp = vk::AttachmentStoreOp::eStore,
         },
     }};
