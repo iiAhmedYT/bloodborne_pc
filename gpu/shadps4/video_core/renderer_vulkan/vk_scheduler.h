@@ -689,7 +689,11 @@ public:
     void Finish(std::source_location where = std::source_location::current());
 
     // Applied to the next submission, before it can consume external GPU output.
+    // bbport: a pending BB_SUBMIT_BATCH batch is recorded work the GPU has not been given, and
+    // this wait belongs after it. Send it first, so the wait applies to the next submission
+    // exactly as it did when every guest submission was sent on its own.
     void WaitExternal(vk::Semaphore semaphore, u64 value) {
+        FlushPendingBatch();
         ASSERT(!pending_external_wait);
         pending_external_wait = semaphore;
         pending_external_value = value;
@@ -703,6 +707,18 @@ public:
     /// Waits for the given tick to trigger on the GPU. `where`: the caller, for the wait
     /// statistics (BB_FRAME_STATS).
     void Wait(u64 tick, std::source_location where = std::source_location::current());
+
+    /// bbport: BB_SUBMIT_BATCH=N: up to N guest submissions are recorded into one Vulkan
+    /// submission instead of one each. 0 (the default) keeps one each. Only the guest's
+    /// submissions are folded: the presenter's own submission carries the pending batch, and
+    /// anything that waits on the GPU flushes it first (Wait, WaitSubmitted), so the guest's
+    /// ordering is unchanged and only the number of vkQueueSubmit calls, and the recorder sync
+    /// each one takes, falls.
+    [[nodiscard]] static u32 SubmitBatchLimit();
+
+    /// bbport: true when this guest submission was folded into the pending one. False means the
+    /// caller must submit now.
+    bool DeferGuestSubmission();
 
     /// Attempts to execute operations whose tick the GPU has caught up with.
     void PopPendingOperations();
@@ -915,6 +931,9 @@ private:
 
     void SubmitExecution(SubmitInfo& info);
 
+    /// bbport: submits the pending BB_SUBMIT_BATCH batch, if there is one.
+    void FlushPendingBatch();
+
     void PriorityPendingOpsThread(std::stop_token stoken);
 
 private:
@@ -948,6 +967,10 @@ private:
     std::jthread priority_pending_ops_thread;
     RenderState render_state;
     bool is_rendering = false;
+    // bbport: BB_SUBMIT_BATCH state (guest submissions folded into the pending one). Atomic:
+    // the GPU thread records, the presenter's thread submits.
+    std::atomic<u32> batched_submissions{0};
+    std::atomic<bool> batch_pending{false};
     // bbport: threaded recording
     std::unique_ptr<RecordChunk> record_chunk;
     std::vector<std::unique_ptr<RecordChunk>> full_chunks;

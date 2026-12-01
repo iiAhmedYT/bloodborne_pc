@@ -376,6 +376,7 @@ void VideoOutDriver::Flip(const Request& req) {
                               BbStats::t_image_create.load(), BbStats::t_refresh.load(),
                               BbStats::t_staging.load(), BbStats::t_host_wait.load()};
         static u64 last_draws, last_dispatches, last_subs, last_sys, last_user, last_invol, last_vol;
+        static u64 last_vk_subs;
         const u64 draws = BbStats::draws.load(), dispatches = BbStats::dispatches.load(),
                   subs = BbStats::submissions.load(), sys_us = BbStats::gpu_sys_us.load(),
                   user_us = BbStats::gpu_user_us.load(), invol = BbStats::gpu_invol_switches.load(),
@@ -503,13 +504,15 @@ void VideoOutDriver::Flip(const Request& req) {
             const double draws_per_frame = frames ? double(all_draws - window_draws) / frames : 0.0;
             window_draws = all_draws;
             window_gpu_us = gpu_us;
+            const u64 vk_subs = BbStats::vk_submits.load();
             std::printf("Frame stats: %.1f FPS, worst frame %.1f ms (vblank %u Hz); "
                         "%u shader/pipeline compiles, %.1f ms; %llu recorder syncs; "
                         "%.0f write faults/s, %lld hot pages; GPU thread %.2f us/draw, "
                         "%.0f draws/frame, idle %.1f%%; blocked: recorder %.1f%%, host copies "
                         "%.1f%% (%.0f/frame, %.0f copies/frame run while waiting), copy threads "
                         "%.1f%%, GPU ticks %.1f%%; "
-                        "reduced-size draws %.0f/frame of %.0f in the scene\n",
+                        "reduced-size draws %.0f/frame of %.0f in the scene, %.0f guest submits, "
+                        "%.0f Vulkan submits/frame\n",
                         frames / window, worst_ms, EmulatorSettings.GetVblankFrequency(), compiles,
                         compile_ns / 1e6, static_cast<unsigned long long>(direct),
                         faults / window, static_cast<long long>(BbStats::hot_pages.load()),
@@ -522,7 +525,10 @@ void VideoOutDriver::Flip(const Request& req) {
                         BbStats::copy_threads_wait_ns.exchange(0) / (window * 1e7),
                         BbStats::tick_wait_ns.exchange(0) / (window * 1e7),
                         frames ? double(BbStats::reduced_draws.exchange(0)) / frames : 0.0,
-                        frames ? double(BbStats::scene_draws.exchange(0)) / frames : 0.0);
+                        frames ? double(BbStats::scene_draws.exchange(0)) / frames : 0.0,
+                        frames ? double(subs - last_subs) / frames : 0.0,
+                        frames ? double(vk_subs - last_vk_subs) / frames : 0.0);
+            last_vk_subs = vk_subs;
             // GPU tick waits by caller (Scheduler::Wait): those over 0.2% of the window.
             {
                 struct Seen {
