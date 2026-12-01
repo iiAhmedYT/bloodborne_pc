@@ -27,6 +27,7 @@
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/sampler.h"
 #include "video_core/texture_cache/tile_manager.h"
+#include "video_core/texture_cache/watched_pages.h"
 
 namespace AmdGpu {
 struct Liverpool;
@@ -109,6 +110,12 @@ public:
 
     /// Invalidates any image in the logical page range.
     void InvalidateMemory(VAddr addr, size_t size);
+
+    /// bbport: whether a tracked image watches a page of [addr, addr + size). Any thread, without
+    /// this cache's lock: Rasterizer::OnWriteFault leaves the cache alone when none does.
+    [[nodiscard]] bool WatchesPages(VAddr addr, size_t size) const noexcept {
+        return watched_pages.Any(addr, size);
+    }
 
     /// Marks an image as dirty if it exists at the provided address.
     void InvalidateMemoryFromGPU(VAddr address, size_t max_size);
@@ -373,6 +380,11 @@ private:
     void TrackImageHead(ImageId image_id);
     void TrackImageTail(ImageId image_id);
 
+    /// bbport: PageManager::UpdatePageWatchers for an image's pages, also counted per page for
+    /// WatchesPages. Up before the pages are protected, down after they are unprotected.
+    void WatchPages(VAddr addr, u64 size);
+    void UnwatchPages(VAddr addr, u64 size);
+
     /// Stop tracking CPU reads and writes for image
     void UntrackImage(ImageId image_id);
     void UntrackImageHead(ImageId image_id);
@@ -414,6 +426,7 @@ private:
     AmdGpu::Liverpool* liverpool;
     BufferCache& buffer_cache;
     PageManager& tracker;
+    WatchedPages watched_pages;
     BlitHelper blit_helper;
     TileManager tile_manager;
     Common::SlotVector<Image> slot_images;

@@ -3353,6 +3353,19 @@ bool Rasterizer::OnWriteFault(VAddr addr, bool assume_locks) {
         const char* env = std::getenv("BB_FAULT_MERGE");
         return !env || env[0] != '0';
     }();
+    // bbport: the same idea as InvalidateMemory's BB_FAULT_TEX_SKIP one page at a time: that
+    // check asks whether an image is registered anywhere in the faulting 1 MiB page, this one
+    // whether a tracked image protects the faulting 4 KiB page. A page no tracked image watches
+    // (a buffer's page: most faults) needs nothing from the texture cache, whose lock the draw
+    // recording thread holds while it creates an image or uploads one (hundreds of ms with memory
+    // short). Images learn of CPU writes through their own page protection alone (WatchedPages),
+    // which is what the lock gave them. Off by default: measure `texture lock wait` in the fault
+    // handler line first, then BB_FAULT_SKIP_TEXTURES=1.
+    static const bool skip_textures = [] {
+        const char* env = std::getenv("BB_FAULT_SKIP_TEXTURES");
+        return env && env[0] == '1';
+    }();
+    const bool textures = !skip_textures || texture_cache.WatchesPages(addr, 8);
     if (merged) {
         if (!IsMapped(addr, 8)) {
             return false;
@@ -3361,11 +3374,21 @@ bool Rasterizer::OnWriteFault(VAddr addr, bool assume_locks) {
             BbStats::Timer timer{BbStats::t_fault_buffer};
             buffer_cache.InvalidateWriteFault(addr, 8, assume_locks);
         }
-        texture_cache.InvalidateMemory(addr, 8);
+        if (textures) {
+            texture_cache.InvalidateMemory(addr, 8);
+        }
         return true;
     }
-    if (!InvalidateMemory(addr, 8, assume_locks)) {
-        return false;
+    if (textures) {
+        if (!InvalidateMemory(addr, 8, assume_locks)) {
+            return false;
+        }
+    } else {
+        if (!IsMapped(addr, 8)) {
+            return false;
+        }
+        BbStats::Timer invalidate_timer{BbStats::t_fault_buffer};
+        buffer_cache.InvalidateMemory(addr, 8, assume_locks);
     }
     BbStats::Timer timer{BbStats::t_fault_buffer};
     buffer_cache.ExtendWriteFault(addr);
