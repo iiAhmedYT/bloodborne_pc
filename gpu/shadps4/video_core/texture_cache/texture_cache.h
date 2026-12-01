@@ -421,6 +421,11 @@ private:
     tsl::robin_map<u64, Sampler> samplers;
     std::unordered_set<ImageId> download_images;
     u64 total_used_memory = 0;
+    /// bbport: the driver's budget from the latest read, and when it was taken (the query is a
+    /// driver call; GarbageCollectImages reads it at most every 250 ms).
+    u64 memory_budget_now = 0;
+    std::chrono::steady_clock::time_point memory_stats_time{};
+    bool memory_stats_valid = false;
     u64 gc_evictions = 0, gc_downloads = 0, gc_dropped = 0; ///< bbport: pressure report
     u64 gc_kept = 0, gc_kept_bytes = 0; ///< bbport: old images the latest pass could not evict
     std::chrono::steady_clock::time_point gc_report_time{};

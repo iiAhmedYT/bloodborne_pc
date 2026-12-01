@@ -1297,14 +1297,25 @@ void TextureCache::GarbageCollectImages() {
         return env ? std::strtoull(env, nullptr, 10) << 20 : 0;
     }();
     if (instance.CanReportMemoryUsage()) {
-        u64 mem_budget_now = 0;
-        instance.GetDeviceMemoryStats(total_used_memory, mem_budget_now);
-        // bbport: the buffer cache's reserve (512 MiB of VRAM allocated at start for the game's
-        // memory once VRAM is full) is not in use until then: counted, it put 6 GB cards half a
-        // gigabyte closer to the marks than textures make them.
-        const u64 reserve_free =
-            buffer_cache.ArenaReserveBytes() - buffer_cache.ArenaReserveUsedBytes();
-        total_used_memory -= std::min(total_used_memory, reserve_free);
+        // bbport: the driver's usage/budget query is a driver call, and this runs at every guest
+        // submission (~70 a frame). The marks, the overlay and the warning below need no better
+        // than a few frames of freshness, and between reads the images added and freed keep the
+        // number moving (InsertImage/FreeImage). An allocation that failed does not read it
+        // (ReclaimMemoryFor), so the emergency path is not delayed by this.
+        const auto memory_now = std::chrono::steady_clock::now();
+        if (!memory_stats_valid ||
+            memory_now - memory_stats_time >= std::chrono::milliseconds(250)) {
+            instance.GetDeviceMemoryStats(total_used_memory, memory_budget_now);
+            memory_stats_time = memory_now;
+            memory_stats_valid = true;
+            // bbport: the buffer cache's reserve (512 MiB of VRAM allocated at start for the
+            // game's memory once VRAM is full) is not in use until then: counted, it put 6 GB
+            // cards half a gigabyte closer to the marks than textures make them.
+            const u64 reserve_free =
+                buffer_cache.ArenaReserveBytes() - buffer_cache.ArenaReserveUsedBytes();
+            total_used_memory -= std::min(total_used_memory, reserve_free);
+        }
+        const u64 mem_budget_now = memory_budget_now;
         // bbport: what the card can still give this process, beyond the port's own budget. The
         // driver's budget already has other applications and its own reserve subtracted, so this
         // is the honest "is the card full" number: the budget the marks use is deliberately
@@ -1318,7 +1329,8 @@ void TextureCache::GarbageCollectImages() {
         // collector evicted images used two or three frames ago on every submission and wrote
         // GPU-written ones back. Compare with the driver's current budget instead.
         if (instance.IsIntegrated() || forced_budget) {
-            const u64 budget = forced_budget ? forced_budget : instance.GetDeviceMemoryBudgetNow();
+            // bbport: the same number GetDeviceMemoryStats just read, not a second query of it.
+            const u64 budget = forced_budget ? forced_budget : mem_budget_now;
             if (budget != 0) {
                 trigger_gc_memory = budget / 10 * 7;
                 pressure_gc_memory = budget / 100 * 85;
