@@ -631,7 +631,10 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     }
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
 
-    work_semaphore.Refresh();
+    // bbport: the known GPU tick is not refreshed here. Reading the timeline semaphore is an
+    // ioctl (~10 us) and this runs at every guest submission, ~70 a frame. Semaphore::Wait and
+    // Scheduler::IsFree refresh it when they need it, and PopPendingOperations below polls it
+    // on its own schedule.
     AllocateWorkerCommandBuffers();
 
     // Apply pending operations
