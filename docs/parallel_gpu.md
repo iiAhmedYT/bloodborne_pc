@@ -398,21 +398,35 @@ GPU-modified ranges). `Rasterizer::ResolveBuffer` (`resolve_ranges`, toggle `1 <
 ranges one draw resolved and serves a bind whose range is already covered from it; a resolution
 that took the stream buffer, a texel buffer or a range above `u32` size is not cached (the first
 belongs to the binding that reserved it). The window is cleared at the top of `BindResources`,
-so nothing outlives the draw, and the arena guarantee it needs — same arena, data already
-resident and uploaded — comes from the containing resolution itself. Hit and miss counters are
-printed in the `Buffer ranges:` line under `BB_FRAME_STATS`. Gain not measured on the target
-machine yet; the counters say how often the second walk is actually there.
+so no entry outlives the draw. Hit and miss counters are printed in the `Buffer ranges:` line
+under `BB_FRAME_STATS`. Gain not measured on the target machine yet; the counters say how often
+the second walk is actually there.
 
 The same memo kept **across draws** (`BB_RESOLVE_RANGES_ACROSS=1`, kill-switch toggle `1 << 62`)
 is what the mesh streams and constants bound every frame need: `Rasterizer::cached_ranges`, a
 2048-slot hash table, read-only resolutions only. A written binding has to reach the buffer cache
-(it sets the range's GPU-modified state), so it is never cached and never served. Every entry is
-re-checked before use, because across draws none of the per-draw guarantees hold: the pages still
-hold no guest data the arena has not uploaded (`BufferCache::IsRangeUploadPending` — the lock-free
-bit the upload path itself tests), the arena that resolved the range still owns it (`IsArenaFor`;
-a re-created or migrated page moves its ranges), and no read-back rewrote guest memory since
-(`BufferCache::ContentGeneration`, bumped by `DownloadMemory` and by `DownloadImageMemory` — the
-guest's copy is newer than the arena's from then on).
+(it sets the range's GPU-modified state), so it is never cached and never served.
+
+Every hit of **either** memo is validated first, because none of a draw's inputs is frozen: a
+guest thread can write the pages between two binds, and a later `ObtainBuffer` of the same draw
+can release a chunk of the arena (`NewSlab` → `ReleaseIdleChunks`). Three tests, shared in
+`RangeMemoUsable`:
+
+- the pages still hold no guest data the arena has not uploaded
+  (`BufferCache::IsRangeUploadPending` — the lock-free bit the upload path itself tests; a
+  released chunk is marked the same way, which is what rejects a range resolved before a
+  release);
+- the arena that resolved the range still owns it (`IsArenaFor`; a re-created or migrated page
+  moves its ranges);
+- no GPU-side write reached guest memory since the resolution (`VideoCore::GuestWriteEpoch`).
+
+The last one needs every writer, not just the buffer cache: `WriteData`, a zpass dump, a GDS
+store, `ReleaseMem`, `MemSemaphore`, the host-side `CopyBuffer` and every write that goes through
+`MemoryManager::TryWriteBacking` (fences, occlusion dumps, buffer and image read-backs) bump the
+epoch. It is a process-wide counter, not a written-range set: the writes are small and few per
+draw, so the counter is cheaper and invalidates conservatively. It is also the one hazard the
+verify switch cannot see — a fresh `ObtainBuffer` answers a clean range from the same arena, so a
+stale memo entry and a fresh resolve compare equal for the same reason.
 
 `BB_RESOLVE_RANGES_VERIFY=1` makes the memo earn its default: every served bind is still obtained
 from the buffer cache and compared, the difference printed (first 8) and the real answer used.

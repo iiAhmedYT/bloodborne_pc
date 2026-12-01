@@ -103,20 +103,9 @@ public:
 
     /// bbport: whether any page of [address, address + size) holds guest data the arena has not
     /// uploaded yet. The lock-free test the upload path itself makes; a range memo reuses an
-    /// arena copy only while it is false.
+    /// arena copy only while it is false. A released chunk is marked the same way (ReleaseChunk),
+    /// which is what keeps a range resolved before the release from being bound again.
     [[nodiscard]] bool IsRangeUploadPending(VAddr address, u64 size) noexcept;
-
-    /// bbport: bumped when GPU-written data is written back into guest memory. The guest's copy
-    /// is newer than the arena's from then on, so a range memo keyed on it drops its entries.
-    [[nodiscard]] u32 ContentGeneration() const noexcept {
-        return content_generation;
-    }
-
-    /// bbport: guest memory was rewritten from the GPU side of a path other than a buffer
-    /// (TextureCache::DownloadImageMemory). A buffer arena copy of it is older from now on.
-    void NoteGuestMemoryChanged() noexcept {
-        ++content_generation;
-    }
 
     /// Returns minimum granularity of a sparse memory bind.
     u32 GetSparsePageShift() const noexcept {
@@ -280,8 +269,6 @@ private:
     Buffer gds_buffer;
     std::unique_ptr<Buffer> null_index_buffer;
     RangeSet gpu_modified_ranges;
-    /// bbport: incremented by every write-back of GPU data into guest memory (DownloadMemory).
-    u32 content_generation{};
 
     std::unique_ptr<FaultManager> fault_manager;
     std::unique_ptr<Buffer> bda_pagetable_buffer;
