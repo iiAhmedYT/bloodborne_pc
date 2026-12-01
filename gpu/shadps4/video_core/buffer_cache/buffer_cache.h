@@ -112,6 +112,12 @@ public:
         return content_generation;
     }
 
+    /// bbport: guest memory was rewritten from the GPU side of a path other than a buffer
+    /// (TextureCache::DownloadImageMemory). A buffer arena copy of it is older from now on.
+    void NoteGuestMemoryChanged() noexcept {
+        ++content_generation;
+    }
+
     /// Returns minimum granularity of a sparse memory bind.
     u32 GetSparsePageShift() const noexcept {
         return block_shift;

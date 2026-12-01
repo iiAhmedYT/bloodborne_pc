@@ -208,12 +208,15 @@ void TextureCache::DownloadImageMemory(ImageId image_id, bool sync) {
         download.Invalidate();
         Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(image.info.guest_address),
                                                   download.mapped, download_size);
+        // bbport: guest memory holds the image now; a buffer arena's copy of it is older.
+        buffer_cache.NoteGuestMemoryChanged();
     } else {
         scheduler.DeferPriorityOperation(
             [this, device_addr = image.info.guest_address, download, download_size] {
                 download.Invalidate();
                 Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(device_addr),
                                                           download.mapped, download_size);
+                buffer_cache.NoteGuestMemoryChanged();
                 runtime.GetStagingPool().FreeDeferred(download);
             });
     }
