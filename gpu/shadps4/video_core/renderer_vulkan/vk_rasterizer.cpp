@@ -1747,6 +1747,13 @@ std::pair<const VideoCore::Buffer*, u64> Rasterizer::MemoServed(const VideoCore:
     }
     const auto actual = buffer_cache.ObtainBuffer(address, static_cast<u32>(size), is_written,
                                                   is_texel_buffer);
+    if (buffer_cache.IsStreamBuffer(actual.first)) {
+        // The memo holds no stream answers, but a fresh obtain can take one where the memo answered
+        // from the arena: a small sub-range of a memoized range that is not GPU-modified has
+        // nothing to upload, so it is served from the stream buffer. The bytes are the same guest
+        // data, so the handles are not comparable and this is not a wrong entry.
+        return actual;
+    }
     if (actual.first != buffer || actual.second != offset) {
         ++range_wrong;
         if (range_wrong <= 8) {
