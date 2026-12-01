@@ -128,12 +128,24 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     const s64 mem_threshold = std::min<s64>(device_local_memory, TARGET_GC_THRESHOLD);
     const s64 min_vacancy_expected = (6 * mem_threshold) / 10;
     const s64 min_vacancy_critical = (2 * mem_threshold) / 10;
+    // bbport: both floors are absolute sizes, sized for the 8 GB target. On a smaller card one can
+    // meet or exceed the budget itself (3 GB critical on a 2 GB card): the collector never
+    // reached its aggressive pass, and the low-VRAM warning's margin collapsed to one step. Cap
+    // them at fractions of the budget there. At 4 GB and above the fractions are over the floors,
+    // so those cards keep the marks they had.
+    const u64 budget_bytes = static_cast<u64>(std::max<s64>(device_local_memory, 0));
+    const u64 pressure_floor = budget_bytes
+                                   ? std::min<u64>(DEFAULT_PRESSURE_GC_MEMORY, budget_bytes / 4 * 3)
+                                   : u64(DEFAULT_PRESSURE_GC_MEMORY);
+    const u64 critical_floor = budget_bytes
+                                   ? std::min<u64>(DEFAULT_CRITICAL_GC_MEMORY, budget_bytes / 10 * 9)
+                                   : u64(DEFAULT_CRITICAL_GC_MEMORY);
     pressure_gc_memory = static_cast<u64>(
         std::max<u64>(std::min(device_local_memory - min_vacancy_expected, min_spacing_expected),
-                      DEFAULT_PRESSURE_GC_MEMORY));
+                      pressure_floor));
     critical_gc_memory = static_cast<u64>(
         std::max<u64>(std::min(device_local_memory - min_vacancy_critical, min_spacing_critical),
-                      DEFAULT_CRITICAL_GC_MEMORY));
+                      critical_floor));
     // bbport: below 8 GB the pressure mark was 40% of the budget (1.9 GB on a 6 GB card), under
     // what the game holds outside textures (~2.2 GB: its memory's backing, upscaler, swapchain):
     // such cards were under pressure all session, evicting textures unused for 5 s and uploading
