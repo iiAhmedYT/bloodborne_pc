@@ -455,6 +455,49 @@ the limiter there. 30 PM4 packets and 133 words per draw are what the decode loo
 TSC/draw on. The phase timers were temporary; the numbers are here because the per-draw split is
 what the next change has to attack.
 
+### Packet map at 900p: tasks, dispatches and the flip (2026-12-02)
+
+The same route and settings (`low`, 1600x900, camera turn, ~155 FPS = 6.45 ms/frame, 923
+draws/frame), with a TSC probe around each packet kind and around the ordered tasks. **The box is
+CPU-bound at 900p**: 640x360 gives the same 154-167 FPS, so the GPU has headroom to spare and every
+CPU millisecond saved shows up in the frame rate.
+
+| packet | per second | TSC each | share of stage B |
+|---|---|---|---|
+| `Draw` | 143,400 | 7,811-9,084 | 59% |
+| `Task` | 60,300 | 7,430 | 24% |
+| `Dispatch` | 13,000 | 17,700 | 12% |
+| `Special` | 915 | 1,552 | 1% |
+
+`Task` packets by handler (per second, TSC each): `Eop` 51,700 @ 629, `WriteData` 5,390 @ 4,180,
+`Eos` 308 @ 21,400, `Occlusion` 1,900 @ 580, `Flip` 154 @ 3.3M. The 3.3M is not work: see below.
+
+A `Draw` packet costs 8,718 TSC, of which `DrawRecord` is 6,100: prepare 862, textures 1,990,
+buffers 818, begin 460, vertex resolve 1,837, vertex/index emit 300, barriers 46, offsets 240,
+descriptor writes 686, dynamic state 378, the draw call 58, finish 172. The rest of the packet is
+the dirty-block copy 350 (10.5 blocks x 128 B = 1,340 B per draw), the stage snapshots 60 and
+~2,200 of first touch on the payload. Prefetching the whole payload at entry changed nothing
+measurable (8,187-8,399 TSC against 7,811-9,084 across runs; run-to-run spread is +-3.5%), so it
+already reaches stage B warm. Reverted.
+
+`Dispatch`: 91% of the cost is the guest's copy shader (program hash `fefebf9f`, `vk_shader_hle.cpp`)
+- 51 dispatches a frame at 23,075 TSC. 93 copy controls each; `ObtainBuffer` 16,800 of the 23,075
+(two per batch, 3.45 batches), building the copy list 2,100, recording the copies 3,300. The batching
+distance (`BB_COPY_MERGE_KB`) only moves the batch count 3.45 -> 3.26 at 256 KiB and the frame rate
+not at all: the cost is per `ObtainBuffer` (each batch synchronizes a 64 KiB destination range), not
+per batch.
+
+`Flip`: one per frame, and `Presenter::PrepareFrame` takes 2.5M TSC (1.1 ms) of it. 88% is the
+`draw_scheduler.Wait` at its end (2.2M): the GPU one flip behind. The queue submit is 251k, the
+FSR/post-process pass 42k, the swapchain frame 6k. `BB_FRAMES_AHEAD=2` moves the wait into `Flush`
+(3.0M) and `0` moves it there too (1.7M): 153.8 / 150.7 / 155.0 FPS, i.e. no change, and `0` adds
+10 ms of latency. This is present pacing, not GPU-thread work, and no CPU change removes it.
+
+So of stage B's ~5.0 ms per frame, 3.1 ms is recording (draws 2.3, dispatches 0.6 of which the copy
+shader is 0.5, other tasks 0.2), 1.1 ms is the flip with its present wait, and the rest is drain
+waiting. What is left to attack, in order: the copy shader's `ObtainBuffer` (0.5 ms), texture
+binding (0.7 ms) and the vertex resolve (0.7 ms).
+
 ### Second round (2026-09-30)
 
 - `WriteData`, `DmaData`, the flip IRQ after them (the buffer label is a `WriteData`) and draws
