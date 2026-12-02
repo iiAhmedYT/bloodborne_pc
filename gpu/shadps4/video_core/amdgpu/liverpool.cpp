@@ -4,7 +4,12 @@
 #include <chrono>
 #include <cstring>
 #include <pthread.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <sys/resource.h>
 #endif
 #include <time.h>
@@ -1520,7 +1525,18 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
     }
     if (seq != NoSeq && BbStats::enabled) {
         BbStats::submissions.fetch_add(1, std::memory_order_relaxed);
-#ifndef _WIN32 // bbport: per-thread rusage statistics are Linux-only
+#ifdef _WIN32
+        // bbport: RUSAGE_THREAD is POSIX-only; GetThreadTimes reports the same user/kernel split
+        // in 100 ns units, so "GPU thread us/draw" measures something here too.
+        if (FILETIME created, exited, kernel_time, user_time;
+            GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel_time, &user_time)) {
+            const auto to_us = [](const FILETIME& t) -> u64 {
+                return ((u64{t.dwHighDateTime} << 32) | t.dwLowDateTime) / 10;
+            };
+            BbStats::gpu_user_us.store(to_us(user_time), std::memory_order_relaxed);
+            BbStats::gpu_sys_us.store(to_us(kernel_time), std::memory_order_relaxed);
+        }
+#else
         if (rusage usage{}; getrusage(RUSAGE_THREAD, &usage) == 0) {
             BbStats::gpu_user_us.store(u64(usage.ru_utime.tv_sec) * 1000000 + usage.ru_utime.tv_usec,
                                        std::memory_order_relaxed);
