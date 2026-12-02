@@ -331,51 +331,6 @@ private:
     void ResolveIndexBuffer(u32 index_offset);
     void EmitIndexBuffer();
 
-    /// bbport: a range this draw resolved. The memo removes the second walk of the same bytes,
-    /// but nothing in a draw is frozen either: a guest thread can write the pages between two
-    /// binds, and a later ObtainBuffer in the same draw can release a chunk of the arena
-    /// (NewSlab -> ReleaseIdleChunks). So a hit is validated exactly like an across-draw one.
-    struct ResolvedRange {
-        VAddr address;
-        u64 size;
-        const VideoCore::Buffer* buffer;
-        u64 offset;
-        bool written;         ///< resolved with ObtainBuffer(is_written=true): serves reads too
-        u64 content;          ///< guest write epoch at the resolve
-    };
-    boost::container::static_vector<ResolvedRange, 32> resolved_ranges;
-
-    /// bbport: the same for read-only ranges across draws (the same mesh streams and constants
-    /// bound every frame), in a fixed hash table, each entry re-checked before use: the guest may
-    /// have written the pages (so the arena copy is stale), the arena may have been re-created
-    /// (so it no longer owns the range), or the GPU may have rewritten guest memory.
-    struct CachedRange {
-        VAddr address = 0;
-        u64 size = 0;
-        const VideoCore::Buffer* buffer = nullptr; ///< null: slot unused
-        u64 offset = 0;
-        u64 content = 0; ///< guest write epoch at the resolve
-    };
-    static constexpr size_t CachedRangeSlots = 2048;
-    std::array<CachedRange, CachedRangeSlots> cached_ranges{};
-
-    u64 range_hits = 0, range_across = 0, range_misses = 0, range_wrong = 0;
-    [[nodiscard]] CachedRange* FindCachedRange(VAddr address, u64 size);
-    /// Whether an entry's arena copy of [address, address + size) still matches guest memory.
-    /// Shared by both memo levels: the per-draw window has the same hazards, they are only rarer.
-    [[nodiscard]] bool RangeMemoUsable(const VideoCore::Buffer* buffer, VAddr address, u64 size,
-                                       u64 content);
-    void InsertCachedRange(VAddr address, u64 size, const VideoCore::Buffer* buffer, u64 offset,
-                           u64 content);
-    /// The answer a memo entry gives, checked against the buffer cache under
-    /// BB_RESOLVE_RANGES_VERIFY=1 (a wrong entry then costs this obtain, not a wrong binding).
-    std::pair<const VideoCore::Buffer*, u64> MemoServed(const VideoCore::Buffer* buffer, u64 offset,
-                                                       VAddr address, u64 size, bool is_written,
-                                                       bool is_texel_buffer);
-
-    [[nodiscard]] std::pair<const VideoCore::Buffer*, u64> ResolveBuffer(
-        VAddr address, u64 size, bool is_written, bool is_texel_buffer = false);
-
     void ResetBindings(bool is_compute);
 
     bool IsComputeMetaClear(const Pipeline* pipeline);

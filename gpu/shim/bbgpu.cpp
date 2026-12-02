@@ -12,7 +12,6 @@
 #include <condition_variable>
 #include <boost/asio/io_context.hpp>
 #include "common/polyfill_thread.h"
-#include "video_core/guest_write_epoch.h"
 #include "video_core/renderdoc.h"
 #include <cstring>
 #include <mutex>
@@ -219,20 +218,8 @@ void MemoryManager::CopySparseMemory(VAddr source, u8* dest, u64 size) {
     });
 }
 bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
-    // bbport: every GPU write into guest memory that goes through the backing view lands here, so
-    // the range memo's content epoch turns over once per write, not once per call site.
-    //
-    // The bump comes *after* the write. Before it, a resolve on another thread could run in
-    // between, store the new epoch against the pre-write arena copy, and stay valid: nothing bumps
-    // again, so it serves pre-write bytes until some unrelated write. The copy can be megabytes (an
-    // image download). After it, the only window is a resolve between the write and this
-    // increment, and the entry it inserted still carries the old epoch - this increment drops it.
-    // Unconditional, so a partial or failed write invalidates too.
     BbWriteLog::Note(reinterpret_cast<uintptr_t>(address), data, size, BbWriteLog::Backing);
-    const bool written =
-        runtime_memory_write_backing(reinterpret_cast<uintptr_t>(address), data, size) != 0;
-    VideoCore::NoteGuestWrite();
-    return written;
+    return runtime_memory_write_backing(reinterpret_cast<uintptr_t>(address), data, size) != 0;
 }
 void AddressSpace::Protect(VAddr virtual_addr, u64 size, MemoryPermission perms) {
     BbStats::Timer timer{BbStats::t_protect};

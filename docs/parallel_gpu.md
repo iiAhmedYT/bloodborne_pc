@@ -387,74 +387,32 @@ zero bytes to a frame buffer and a 4-byte label, whose readers are unknown), non
 `DmaData`, indirect draws. Next: move work from stage B to stage A — the buffer side of a draw
 (ObtainBuffer, uploads) needs stage A to own the buffer cache and hand its commands to stage B.
 
-### Buffer side, bounded first step (2026-12-02)
+### Buffer side: a range memo was measured and rejected (2026-12-02)
 
 The full move needs stage A to own `BufferCache` and to hand its recorded commands to stage B:
 `DrawPipe` carries register packets, and `Scheduler::Record` belongs to stage B, so a real
-handoff is a new mechanism, not a flag. What needs no handoff is the duplication *inside* one
-draw: `BindBuffers` resolves every V# descriptor, and `ResolveVertexBuffers`/`ResolveIndexBuffer`
-then walk the same guest ranges again through `ObtainBuffer` (residency, uploads,
-GPU-modified ranges). `Rasterizer::ResolveBuffer` (`resolve_ranges`, toggle `1 << 61`) keeps the
-ranges one draw resolved and serves a bind whose range is already covered from it; a resolution
-that took the stream buffer, a texel buffer or a range above `u32` size is not cached (the first
-belongs to the binding that reserved it). The window is cleared at the top of `BindResources`,
-so no entry outlives the draw. Hit and miss counters are printed in the `Buffer ranges:` line
-under `BB_FRAME_STATS`. Gain not measured on the target machine yet; the counters say how often
-the second walk is actually there.
+handoff is a new mechanism, not a flag. A bounded step was tried first: a memo that resolves a
+guest buffer range once and serves the next bind of a range it already covers, per draw and then
+across draws (2048-slot hash, read-only only, every entry re-checked against the guest write
+epoch, the upload-pending bit and arena ownership; `BB_RESOLVE_RANGES_VERIFY=1` compared each
+served answer with `ObtainBuffer`).
 
-The same memo kept **across draws** (`BB_RESOLVE_RANGES_ACROSS=1`, kill-switch toggle `1 << 62`)
-is what the mesh streams and constants bound every frame need: `Rasterizer::cached_ranges`, a
-2048-slot hash table, read-only resolutions only. A written binding has to reach the buffer cache
-(it sets the range's GPU-modified state), so it is never cached and never served.
+Measured on the Hunter's Dream route at 720p native (camera turn, 31 s, 7 samples per run,
+`live_resolution=off`, `frame_gen=off`), with per-bind cycle counts from a temporary TSC probe:
 
-Every hit of **either** memo is validated first, because none of a draw's inputs is frozen: a
-guest thread can write the pages between two binds, and a later `ObtainBuffer` of the same draw
-can release a chunk of the arena (`NewSlab` → `ReleaseIdleChunks`). Three tests, shared in
-`RangeMemoUsable`:
+| | per bind |
+|---|---|
+| memo probe + validation | 117 cycles |
+| `ObtainBuffer` (what a hit replaces) | 590 cycles per miss |
+| across-table insert | 15 cycles per miss |
 
-- the pages still hold no guest data the arena has not uploaded
-  (`BufferCache::IsRangeUploadPending` — the lock-free bit the upload path itself tests; a
-  released chunk is marked the same way, which is what rejects a range resolved before a
-  release);
-- the arena that resolved the range still owns it (`IsArenaFor`; a re-created or migrated page
-  moves its ranges);
-- no GPU-side write reached guest memory since the resolution (`VideoCore::GuestWriteEpoch`).
-
-The last one needs every writer, not just the buffer cache: `WriteData`, a zpass dump, a GDS
-store, `ReleaseMem`, `MemSemaphore`, the host-side `FillBuffer`/`CopyBuffer` and every write that
-goes through `MemoryManager::TryWriteBacking` (fences, occlusion dumps, buffer and image
-read-backs) bump the epoch. It is a process-wide counter, not a written-range set: the writes are
-small, and one counter is cheaper than tracking the written ranges, at the cost of dropping every
-entry on a write that touched none of them — the `M from across draws` counter shows whether
-that cost matters. It is also the one hazard the verify switch cannot see: a fresh
-`ObtainBuffer` answers a clean range from the same arena, so a stale memo entry and a fresh
-resolve compare equal for the same reason.
-
-How far the memo reaches is therefore a property of the **write pattern**, not of the code: one
-epoch turn drops every entry, so the across-draw half keeps its hits only while the ~30 writes of
-a frame leave gaps wide enough to re-resolve. Clustered at frame start, it spans most of the frame;
-spread evenly, it may never hit. That is what the counter answers, not an estimate.
-
-The order around a write decides whether the epoch can be defeated, twice:
-
-- the bump comes **after** the write, and the counter is release/acquire (plain moves on x86). A
-  resolve that sees the bump then sees the write with it, so it cannot pair a new epoch with a
-  pre-write arena copy. Bumping first leaves exactly that hole, and an image download copies
-  megabytes in between.
-- `ResolveBuffer` samples the epoch **before** `ObtainBuffer`, and both memo entries store that
-  sample. Read at the insert instead, a write landing during the resolve would stamp the entry
-  with an epoch newer than the bytes it holds, and it would outlive every later check.
-
-`BB_RESOLVE_RANGES_VERIFY=1` makes the memo earn its default: every served bind is still obtained
-from the buffer cache and compared, the difference printed (first 8) and the real answer used.
-The `Buffer ranges:` line then reads `N from this draw's memo, M from across draws (x%), K
-resolved, W wrong`. The compare is skipped when the fresh obtain takes the stream buffer: a small
-sub-range of a memoized range that is not GPU-modified has nothing to upload, so the buffer cache
-serves it from the stream path while the memo answers from the arena — different handles for the
-same guest bytes, and counting that as wrong would keep `W` off zero forever. A run with `W` at 0
-makes the across-draw memo safe to keep on; anything else names the case that is missing an
-invalidation. Both memos off: bits 61 (per draw) and 62 (across draws) set in the `BB_TOGGLE_FILE`
-mask.
+The per-draw memo hit **0%** (each draw resolves each range exactly once, so the second walk the
+memo was written for is not there). The across-draw memo hit **24%**: it saved 0.24 x 590 = 142
+cycles/bind and cost 117 + 0.76 x 15 = 129, i.e. **+13 cycles/bind out of ~7,000** - below noise,
+and `us/draw` was 0.11 us higher, not lower. The reason is structural: validating a hit re-reads
+the same cache-missing page and arena state `ObtainBuffer` reads, so a hit is most of an obtain.
+The whole buffer side is 590 x ~2.9 binds/draw = ~1,700 of ~20,000 cycles/draw (8.5%), which caps
+any perfect memo at ~7%. Both halves were reverted; the counters went with them.
 
 ### Second round (2026-09-30)
 

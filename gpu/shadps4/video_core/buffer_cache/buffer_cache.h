@@ -85,28 +85,6 @@ public:
         return stream_buffer;
     }
 
-    /// bbport: whether a handle is the stream buffer. Its contents are only valid for the binding
-    /// that reserved them, so a cached resolution of one must never be reused (Rasterizer).
-    [[nodiscard]] bool IsStreamBuffer(const Buffer* buffer) const noexcept {
-        return buffer == &stream_buffer;
-    }
-
-    /// bbport: whether [address, address + size) is still the range of `arena`. A range memo
-    /// stores the buffer a resolution returned; a re-created or migrated arena page moved its
-    /// ranges into another arena, and the stored one no longer holds their data.
-    [[nodiscard]] bool IsArenaFor(const Buffer* arena, VAddr address, u64 size) const noexcept {
-        const u64 first_page = (address >> block_shift) >> blocks_per_arena_page_shift;
-        const u64 last_page = ((address + size - 1) >> block_shift) >>
-                              blocks_per_arena_page_shift;
-        return address_space[first_page] == arena && address_space[last_page] == arena;
-    }
-
-    /// bbport: whether any page of [address, address + size) holds guest data the arena has not
-    /// uploaded yet. The lock-free test the upload path itself makes; a range memo reuses an
-    /// arena copy only while it is false. A released chunk is marked the same way (ReleaseChunk),
-    /// which is what keeps a range resolved before the release from being bound again.
-    [[nodiscard]] bool IsRangeUploadPending(VAddr address, u64 size) noexcept;
-
     /// Returns minimum granularity of a sparse memory bind.
     u32 GetSparsePageShift() const noexcept {
         return block_shift;
