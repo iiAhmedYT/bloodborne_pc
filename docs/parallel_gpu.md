@@ -414,6 +414,47 @@ the same cache-missing page and arena state `ObtainBuffer` reads, so a hit is mo
 The whole buffer side is 590 x ~2.9 binds/draw = ~1,700 of ~20,000 cycles/draw (8.5%), which caps
 any perfect memo at ~7%. Both halves were reverted; the counters went with them.
 
+### The 1664-block scan in `PostDraw` (2026-12-02)
+
+`PostDraw` turns `RegDirty` into the packet's list of written 32-word register blocks. Under
+libstdc++ `bitset::_Find_first` walks only the set blocks; the Windows build uses libc++, which
+has no such extension, so the fallback tested all 1664 blocks per draw to find ~10. `RegDirty`
+now records each block the first time `Mark` sets it (`marked`, 256 entries) and `PostDraw`
+iterates that list; a packet that marks more blocks than the list holds (`ClearState`, a whole
+register-file packet) sets `marked_overflow` and pays the full scan.
+
+Measured on the GPU command thread, 720p native, camera turn, per-draw TSC:
+
+| | before | after |
+|---|---|---|
+| block scan | 1728 | 29 |
+| `Rasterizer::Draw` | 6418 | 5247 |
+| `us/draw` | 5.287 | 5.137 |
+| FPS | 159.0 | 161.2 |
+
+Three runs each side in one session; FPS at 720p is guest-limited (see the resolution table
+below), so `us/draw` is the signal. Same caveat as the range memo applies to anything that
+validates a cache hit: a hit is often most of a miss.
+
+### Per-draw map at 900p (2026-12-02)
+
+Where the GPU thread's ~13,700 TSC/draw go at 1600x900 native, stage A = command thread, stage B
+= `DrawRecord` (phase timers in both; the counters are per thread, so these splits are not
+affected by the contention that made the `ObtainBuffer` numbers unusable):
+
+| stage A | TSC/draw | | stage B | TSC/draw |
+|---|---|---|---|---|
+| pipeline select | 1563 | | textures (memo hit path) | 1659 |
+| constant ring bind | 1756 | | buffer binds | 586 |
+| packet write | 734 | | vertex/index resolve | 1807 |
+| | | | tail (push data, query, record) | 1239 |
+| | | | `PrepareRenderState` + `BeginRendering` | 865 |
+
+Stage B is 80.8% busy, stage A waits 30% of its time at drains (mostly `ConstRam`), so stage B is
+the limiter there. 30 PM4 packets and 133 words per draw are what the decode loop spends 7.9k
+TSC/draw on. The phase timers were temporary; the numbers are here because the per-draw split is
+what the next change has to attack.
+
 ### Second round (2026-09-30)
 
 - `WriteData`, `DmaData`, the flip IRQ after them (the buffer label is a `WriteData`) and draws
