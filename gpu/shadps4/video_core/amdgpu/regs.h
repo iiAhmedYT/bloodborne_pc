@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bitset>
 #include <cstring>
 #include <vector>
@@ -199,7 +200,18 @@ union Regs {
 struct RegDirty {
     static constexpr u32 BlockWords = 32;
     static constexpr u32 NumBlocks = Regs::NumRegs / BlockWords;
+    /// bbport: the blocks Mark() set, in the order they were first set. A draw touches ~10 of the
+    /// 1664 blocks, but finding them in `blocks` alone means testing every block: the libstdc++
+    /// bitset extensions (_Find_first) do not exist in the libc++ the Windows build uses, so the
+    /// fallback scan ran 1664 bounds-checked tests per draw (~1700 TSC, 27% of the GPU thread's
+    /// per-draw cost). Consumers iterate this list instead; if a packet marks more blocks than it
+    /// holds (ClearState, a whole-register-file packet), `marked_overflow` sends them back to the
+    /// full scan.
+    static constexpr u32 MaxMarked = 256;
     std::bitset<NumBlocks> blocks;
+    std::array<u16, MaxMarked> marked{};
+    u32 num_marked = 0;
+    bool marked_overflow = false;
     bool reset = false; ///< ClearState: defaults, then only the blocks marked after it
 
     void Mark(u32 word, u32 count) {
@@ -208,7 +220,14 @@ struct RegDirty {
         }
         const u32 last = std::min(word + count, Regs::NumRegs) - 1;
         for (u32 block = word / BlockWords; block <= last / BlockWords; ++block) {
-            blocks.set(block);
+            if (!blocks.test(block)) {
+                blocks.set(block);
+                if (num_marked < MaxMarked) {
+                    marked[num_marked++] = static_cast<u16>(block);
+                } else {
+                    marked_overflow = true;
+                }
+            }
         }
     }
     template <typename T>
@@ -219,6 +238,8 @@ struct RegDirty {
     }
     void Clear() {
         blocks.reset();
+        num_marked = 0;
+        marked_overflow = false;
         reset = false;
     }
 };

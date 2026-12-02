@@ -587,22 +587,21 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
         dirty.Clear();
         pipe_synced = true;
     }
-    std::array<u16, AmdGpu::RegDirty::NumBlocks> blocks;
-    u32 num_blocks = 0;
-#ifdef __GLIBCXX__
-    for (size_t block = dirty.blocks._Find_first(); block < dirty.blocks.size();
-         block = dirty.blocks._Find_next(block)) {
-        blocks[num_blocks++] = static_cast<u16>(block);
-    }
-#else
-    if (dirty.blocks.any()) {
+    // bbport: the blocks Mark() set, in order. The full scan is only for a packet that marked
+    // more than that list holds (ClearState, a whole-register-file packet), which is rare enough
+    // that it can pay for the 1664 tests.
+    const u16* blocks = dirty.marked.data();
+    u32 num_blocks = dirty.num_marked;
+    if (dirty.marked_overflow) {
+        static thread_local std::array<u16, AmdGpu::RegDirty::NumBlocks> overflow_blocks;
+        num_blocks = 0;
         for (size_t block = 0; block < dirty.blocks.size(); ++block) {
             if (dirty.blocks.test(block)) {
-                blocks[num_blocks++] = static_cast<u16>(block);
+                overflow_blocks[num_blocks++] = static_cast<u16>(block);
             }
         }
+        blocks = overflow_blocks.data();
     }
-#endif
     const auto stages =
         pipeline ? pipeline->GetStages() : std::span<const Shader::Info* const>{};
     // Constants: copied here into the ring, the recording thread only binds them.
@@ -658,7 +657,7 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
     packet.ring_end = constant_ring ? constant_ring->Position() : 0;
     packet.queue = liverpool->CurrentQueue();
     out += sizeof(DrawPacket);
-    std::memcpy(out, blocks.data(), num_blocks * sizeof(u16));
+    std::memcpy(out, blocks, num_blocks * sizeof(u16));
     out += AlignPacket(num_blocks * sizeof(u16));
     for (u32 i = 0; i < num_blocks; ++i) {
         std::memcpy(out,
