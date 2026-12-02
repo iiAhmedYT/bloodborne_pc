@@ -11,7 +11,6 @@
 #include "core/libraries/gnmdriver/gnmdriver.h"
 #include "core/libraries/kernel/time.h"
 #include "video_core/amdgpu/pm4_opcodes.h"
-#include "video_core/guest_write_epoch.h"
 
 namespace AmdGpu {
 
@@ -979,10 +978,6 @@ struct PM4CmdReleaseMem {
             UNREACHABLE();
         }
         }
-        // bbport: this one writes guest memory directly (or copies GDS into it), behind the range
-        // memo's arena copies. After the write, not before: a resolve that ran in between carries
-        // the old epoch and this increment drops it; before, that resolve would carry the new one.
-        VideoCore::NoteGuestWrite();
 
         switch (int_sel.Value()) {
         case InterruptSelect::None: {
@@ -1206,9 +1201,6 @@ struct PM4CmdMemSemaphore {
 
     void Decrement() const {
         *Address<u64*>() -= 1;
-        // bbport: guest memory write behind the range memo's arena copies; after the write, so a
-        // resolve that ran in between keeps an epoch this increment drops.
-        VideoCore::NoteGuestWrite();
     }
 
     void Signal() const {
@@ -1223,9 +1215,6 @@ struct PM4CmdMemSemaphore {
         default:
             UNREACHABLE_MSG("Unknown signal type {}", static_cast<u32>(signal_type.Value()));
         }
-        // bbport: guest memory write behind the range memo's arena copies; after the write, so a
-        // resolve that ran in between keeps an epoch this increment drops.
-        VideoCore::NoteGuestWrite();
     }
 };
 
